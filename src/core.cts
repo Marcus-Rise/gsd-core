@@ -213,6 +213,162 @@ interface AgentsInstalledResult {
   installed_agents: string[];
   agents_dir: string;
   agent_runtime: string;
+  agent_pair_drift_checked: boolean;
+  agent_pair_drift: boolean;
+  agent_pair_drift_toml_only: string[];
+  agent_pair_drift_md_only: string[];
+}
+
+interface AgentPairNames {
+  md: Set<string>;
+  toml: Set<string>;
+}
+
+interface AgentPairDriftResult {
+  checked: boolean;
+  has_drift: boolean;
+  toml_only: string[];
+  md_only: string[];
+}
+
+const AGENT_MD_RE = /^(gsd-[a-z0-9-]+)\.md$/i;
+const AGENT_TOML_RE = /^(gsd-[a-z0-9-]+)\.toml$/i;
+const MANIFEST_AGENT_MD_RE = /^agents\/(gsd-[a-z0-9-]+)\.md$/i;
+const MANIFEST_AGENT_TOML_RE = /^agents\/(gsd-[a-z0-9-]+)\.toml$/i;
+
+function emptyAgentPairDrift(): AgentPairDriftResult {
+  return {
+    checked: false,
+    has_drift: false,
+    toml_only: [],
+    md_only: [],
+  };
+}
+
+function collectLiveAgentPairs(agentsDir: string): AgentPairNames {
+  const pairs: AgentPairNames = { md: new Set<string>(), toml: new Set<string>() };
+
+  const agentFiles = fs
+    .readdirSync(agentsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile());
+
+  for (const entry of agentFiles) {
+    const tomlMatch = entry.name.match(AGENT_TOML_RE);
+
+    if (tomlMatch) {
+      pairs.toml.add(tomlMatch[1]);
+    } else {
+      const mdMatch = entry.name.match(AGENT_MD_RE);
+
+      if (mdMatch) {
+        pairs.md.add(mdMatch[1]);
+      }
+    }
+  }
+
+  return pairs;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readManifestFiles(manifestPath: string): Record<string, unknown> | null {
+  if (!fs.existsSync(manifestPath)) {
+    return null;
+  }
+
+  try {
+    const manifest: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+
+    if (!isRecord(manifest) || !isRecord(manifest.files)) {
+      return null;
+    }
+
+    return manifest.files;
+  } catch {
+    return null;
+  }
+}
+
+function readManifestAgentPairs(manifestPath: string): AgentPairNames | null {
+  const files = readManifestFiles(manifestPath);
+  if (!files) {
+    return null;
+  }
+
+  return Object.keys(files).reduce<AgentPairNames>(
+    (pairs, key) => {
+      const mdMatch = key.match(MANIFEST_AGENT_MD_RE);
+
+      if (mdMatch) {
+        pairs.md.add(mdMatch[1]);
+
+        return pairs;
+      }
+
+      const tomlMatch = key.match(MANIFEST_AGENT_TOML_RE);
+
+      if (tomlMatch) {
+        pairs.toml.add(tomlMatch[1]);
+      }
+
+      return pairs;
+    },
+    { md: new Set<string>(), toml: new Set<string>() },
+  );
+}
+
+function compareAgentNames(agentNames: Iterable<string>, actual: AgentPairNames): AgentPairDriftResult {
+  const tomlOnly: string[] = [];
+  const mdOnly: string[] = [];
+
+  for (const agent of [...new Set(agentNames)].sort()) {
+    const hasMd = actual.md.has(agent);
+    const hasToml = actual.toml.has(agent);
+
+    if (hasToml && !hasMd) {
+      tomlOnly.push(agent);
+    } else if (hasMd && !hasToml) {
+      mdOnly.push(agent);
+    }
+  }
+
+  return {
+    checked: true,
+    has_drift: tomlOnly.length > 0 || mdOnly.length > 0,
+    toml_only: tomlOnly,
+    md_only: mdOnly,
+  };
+}
+
+function compareExpectedAgentPairs(expected: AgentPairNames, actual: AgentPairNames): AgentPairDriftResult {
+  return compareAgentNames([...expected.md, ...expected.toml], actual);
+}
+
+function compareObservedAgentPairs(actual: AgentPairNames): AgentPairDriftResult {
+  return compareAgentNames([...actual.md, ...actual.toml], actual);
+}
+
+function collectAgentPairDrift(agentsDir: string): AgentPairDriftResult {
+  if (!fs.existsSync(agentsDir)) {
+    return emptyAgentPairDrift();
+  }
+
+  const livePairs = collectLiveAgentPairs(agentsDir);
+  const manifestPairs = readManifestAgentPairs(
+    path.join(path.dirname(agentsDir), 'gsd-file-manifest.json'),
+  );
+
+  if (manifestPairs && manifestPairs.md.size > 0 && manifestPairs.toml.size > 0) {
+    return compareExpectedAgentPairs(manifestPairs, livePairs);
+  }
+
+  if (livePairs.md.size === 0 || livePairs.toml.size === 0) {
+    return emptyAgentPairDrift();
+  }
+
+  return compareObservedAgentPairs(livePairs);
 }
 
 /**
@@ -228,12 +384,17 @@ function checkAgentsInstalled(runtime?: string): AgentsInstalledResult {
   const missing: string[] = [];
 
   if (!fs.existsSync(agentsDir)) {
+    const pairDrift = collectAgentPairDrift(agentsDir);
     return {
       agents_installed: false,
       missing_agents: expectedAgents,
       installed_agents: [],
       agents_dir: agentsDir,
       agent_runtime: resolvedRuntime,
+      agent_pair_drift_checked: pairDrift.checked,
+      agent_pair_drift: pairDrift.has_drift,
+      agent_pair_drift_toml_only: pairDrift.toml_only,
+      agent_pair_drift_md_only: pairDrift.md_only,
     };
   }
 
@@ -259,12 +420,18 @@ function checkAgentsInstalled(runtime?: string): AgentsInstalledResult {
     }
   }
 
+  const pairDrift = collectAgentPairDrift(agentsDir);
+
   return {
-    agents_installed: installed.length > 0 && missing.length === 0,
+    agents_installed: installed.length > 0 && missing.length === 0 && !pairDrift.has_drift,
     missing_agents: missing,
     installed_agents: installed,
     agents_dir: agentsDir,
     agent_runtime: resolvedRuntime,
+    agent_pair_drift_checked: pairDrift.checked,
+    agent_pair_drift: pairDrift.has_drift,
+    agent_pair_drift_toml_only: pairDrift.toml_only,
+    agent_pair_drift_md_only: pairDrift.md_only,
   };
 }
 
