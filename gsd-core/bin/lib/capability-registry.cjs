@@ -1445,7 +1445,7 @@ const capabilities = {
           "subagentToolkit": "full",
           "backgroundDispatch": false
         },
-        "modelMode": "active",
+        "modelMode": "passive",
         "hookBus": "host",
         "stateIO": "filesystem",
         "transport": "mcp",
@@ -4788,7 +4788,7 @@ const runtimes = {
           "subagentToolkit": "full",
           "backgroundDispatch": false
         },
-        "modelMode": "active",
+        "modelMode": "passive",
         "hookBus": "host",
         "stateIO": "filesystem",
         "transport": "mcp",

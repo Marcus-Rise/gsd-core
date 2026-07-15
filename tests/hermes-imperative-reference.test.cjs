@@ -52,7 +52,7 @@ test('hermes axes classify as the programmatic-cli reference profile', () => {
 test('hermes descriptor declares all 8 axes + 6 dispatch sub-axes (no undocumented)', () => {
   assert.equal(HERMES_AXES.embeddingMode, 'imperative');
   assert.equal(HERMES_AXES.commandSurface, 'slash-programmatic');
-  assert.equal(HERMES_AXES.modelMode, 'active');
+  assert.equal(HERMES_AXES.modelMode, 'passive');
   assert.equal(HERMES_AXES.hookBus, 'host');
   assert.equal(HERMES_AXES.stateIO, 'filesystem');
   assert.equal(HERMES_AXES.transport, 'mcp');

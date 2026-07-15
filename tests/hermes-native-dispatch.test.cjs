@@ -95,7 +95,7 @@ describe('Hermes native dispatch adapter', () => {
     assert.equal(dispatch.subagentToolkit, 'full');
     assert.equal(dispatch.background, false);
     assert.equal(dispatch.backgroundDispatch, false);
-    assert.equal(hermesCapability.runtime.hostIntegration.modelMode, 'active');
+    assert.equal(hermesCapability.runtime.hostIntegration.modelMode, 'passive');
     assert.match(hermesCapability.description, /gsd_delegate_task/);
   });
 
