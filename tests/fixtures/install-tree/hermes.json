@@ -339,6 +339,8 @@
   "hooks/lib/gsd-graphify-rebuild.sh",
   "hooks/managed-hooks-registry.cjs",
   "package.json",
+  "plugins/gsd-core/__init__.py",
+  "plugins/gsd-core/plugin.yaml",
   "scripts/changeset/README.md",
   "scripts/changeset/cli.cjs",
   "scripts/changeset/github-release-notes.cjs",

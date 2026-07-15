@@ -1,0 +1,6 @@
+name: gsd-core
+version: 0.1.0
+description: "Hermes-native GSD guard bridge for blocking pre-tool checks and untrusted result scanning."
+hooks:
+  - pre_tool_call
+  - transform_tool_result

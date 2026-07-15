@@ -898,8 +898,8 @@ function installOpencodeFamilyCommands(
 // ---------------------------------------------------------------------------
 
 /**
- * Copy a runtime's declared native-extension/plugin file (hostBehaviors.nativePlugin)
- * into its resolved config dir, when the runtime descriptor declares one.
+ * Copy a runtime's declared native-extension/plugin file or directory
+ * (hostBehaviors.nativePlugin) into its resolved config dir.
  *
  * Extracted (ADR-1239 / #2102 Stage 1) from the body previously inlined in
  * installOpencodeFamilyArtifacts so a runtime that is NOT part of the
@@ -921,13 +921,48 @@ function _installNativePluginIfDeclared(
   src: string,
 ): void {
   const np = behaviors.nativePlugin;
-  if (np && np.source) {
-    const pluginSrc = path.join(src, np.source);
-    if (fs.existsSync(pluginSrc)) {
-      const destDir = runtimeArtifactInstallPlan.assertDestWithinConfigHome(configDir, np.dir);
-      fs.mkdirSync(destDir, { recursive: true });
-      fs.copyFileSync(pluginSrc, path.join(destDir, np.file));
+  if (!np || (!np.source && !np.sourceDir)) return;
+
+  const sourceRel = np.sourceDir || np.source;
+  const sourceRoot = path.resolve(src);
+  const pluginSrc = path.resolve(sourceRoot, sourceRel);
+  const sourceFromRoot = path.relative(sourceRoot, pluginSrc);
+  if (sourceFromRoot.startsWith('..' + path.sep) || path.isAbsolute(sourceFromRoot)) {
+    throw new Error(`nativePlugin source escapes package root: ${sourceRel}`);
+  }
+  if (!fs.existsSync(pluginSrc)) return;
+  if (fs.lstatSync(pluginSrc).isSymbolicLink()) {
+    throw new Error(`Refusing to install symlinked nativePlugin source: ${sourceRel}`);
+  }
+
+  const destDir = runtimeArtifactInstallPlan.assertDestWithinConfigHome(configDir, np.dir);
+  if (hasExistingSymlinkBetween(path.resolve(configDir), destDir)) {
+    throw new Error(`nativePlugin destination contains a symlink: ${np.dir}`);
+  }
+
+  if (np.sourceDir) {
+    if (!fs.statSync(pluginSrc).isDirectory()) {
+      throw new Error(`nativePlugin sourceDir is not a directory: ${sourceRel}`);
     }
+    // A sourceDir owns its exact plugin namespace (for example
+    // plugins/gsd-core), so upgrades replace that directory atomically from
+    // the installer's perspective instead of leaving stale plugin files.
+    fs.rmSync(destDir, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(destDir), { recursive: true });
+    fs.cpSync(pluginSrc, destDir, {
+      recursive: true,
+      filter: (candidate) => {
+        const base = path.basename(candidate);
+        return base !== '__pycache__' && !base.endsWith('.pyc');
+      },
+    });
+  } else {
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(pluginSrc, path.join(destDir, np.file));
+  }
+
+  if (np.activation === 'explicit' && np.enableCommand) {
+    console.log(`  Native plugin installed but disabled. Enable with: ${np.enableCommand}`);
   }
 }
 
@@ -1011,6 +1046,30 @@ function uninstallRuntimeArtifacts(runtime: string, configDir: string, scope: st
       throw new Error(`Runtime artifact uninstall plan referenced unknown kind: ${item.kind}`);
     }
     _removeGsdEntries(item.destDir, kind);
+  }
+
+  // Native plugins are outside artifactLayout, so remove them symmetrically
+  // from the same descriptor that installed them. Directory plugins own their
+  // exact namespace; legacy single-file plugins remove only their declared
+  // file and leave sibling user plugins untouched.
+  const nativePlugin = _hostBehaviors(runtime).nativePlugin;
+  if (nativePlugin) {
+    const pluginDest = runtimeArtifactInstallPlan.assertDestWithinConfigHome(configDir, nativePlugin.dir);
+    const installedPath = nativePlugin.sourceDir
+      ? pluginDest
+      : (nativePlugin.file ? path.join(pluginDest, nativePlugin.file) : null);
+    if (installedPath && hasExistingSymlinkBetween(configDir, installedPath)) {
+      throw new Error(`Refusing to uninstall native plugin through a symlinked path: ${installedPath}`);
+    }
+    if (nativePlugin.sourceDir) {
+      fs.rmSync(pluginDest, { recursive: true, force: true });
+    } else if (nativePlugin.file) {
+      fs.rmSync(installedPath!, { force: true });
+    }
+    const pluginContainer = nativePlugin.sourceDir ? path.dirname(pluginDest) : pluginDest;
+    if (fs.existsSync(pluginContainer) && fs.readdirSync(pluginContainer).length === 0) {
+      fs.rmSync(pluginContainer, { recursive: true, force: true });
+    }
   }
 
   // Hermes: after removing gsd-* skill dirs from skills/gsd/, also remove

@@ -675,6 +675,7 @@ const VALID_CONVERTER_NAMES = new Set([
   'convertClaudeCommandToAugmentSkill',
   'convertClaudeCommandToClineSkill',
   'convertClaudeCommandToClaudeSkill',
+  'convertClaudeCommandToHermesSkill',
   'convertClaudeCommandToCodebuddyCommand',
   'convertClaudeCommandToCodebuddySkill',
   'convertClaudeCommandToCodexSkill',

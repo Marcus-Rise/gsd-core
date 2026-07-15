@@ -267,7 +267,7 @@ function runMinimalInstall({ runtime, scope, extraArgs = [] }) {
       claude: '.claude', opencode: '.opencode', kilo: '.kilo',
       codex: '.codex', copilot: '.github', antigravity: '.agents', cursor: '.cursor',
       windsurf: '.windsurf', augment: '.augment', trae: '.trae', qwen: '.qwen',
-      codebuddy: '.codebuddy', cline: '.',
+      codebuddy: '.codebuddy', hermes: '.hermes', cline: '.',
     };
     let configDir;
     let cwd = process.cwd();

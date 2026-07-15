@@ -7434,21 +7434,30 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
   }
 
   // 4z. Remove the native plugin adapter (#1914, extended to Kilo by #2093).
-  // Descriptor-driven via hostBehaviors.nativePlugin — covers every runtime
-  // that declares the block (OpenCode, Kilo, ...), not just OpenCode. Only
-  // GSD's own plugin file is removed; the plugins/ dir is pruned only if it
-  // becomes empty, preserving any user-authored plugins for that host.
+  // Descriptor-driven via hostBehaviors.nativePlugin — covers both legacy
+  // single-file adapters and owned plugin directories. Only GSD-owned content
+  // is removed; the shared plugins/ directory is pruned only when empty.
   const _np = _hostBehaviors(runtime).nativePlugin;
   if (_np) {
-    const pluginsDir = path.join(targetDir, _np.dir);
-    const pluginPath = path.join(pluginsDir, _np.file);
-    if (fs.existsSync(pluginPath)) {
+    const pluginDest = path.join(targetDir, _np.dir);
+    const installedPath = _np.sourceDir
+      ? pluginDest
+      : (_np.file ? path.join(pluginDest, _np.file) : null);
+    if (installedPath && hasExistingSymlinkBetween(targetDir, installedPath)) {
+      throw new Error(`Refusing to uninstall native plugin through a symlinked path: ${installedPath}`);
+    }
+    if (installedPath && fs.existsSync(installedPath)) {
       try {
-        fs.unlinkSync(pluginPath);
+        if (_np.sourceDir) {
+          fs.rmSync(installedPath, { recursive: true, force: true });
+        } else {
+          fs.unlinkSync(installedPath);
+        }
         removedCount++;
         console.log(`  ${green}✓${reset} Removed native plugin adapter (${runtime})`);
       } catch (_) { /* best-effort */ }
-      try { fs.rmdirSync(pluginsDir); } catch (_) { /* not empty — user plugins present */ }
+      const pluginContainer = _np.sourceDir ? path.dirname(pluginDest) : pluginDest;
+      try { fs.rmdirSync(pluginContainer); } catch (_) { /* not empty — user plugins present */ }
     }
   }
 
@@ -8505,10 +8514,30 @@ function writeManifest(configDir, runtime = DEFAULT_RUNTIME, options = {}) {
     }
   }
 
-  // Track the OpenCode native plugin adapter (#1914) so update/drift detection
-  // and uninstall can account for it.
+  // Track native plugin adapters (#1914) so update/drift detection and
+  // uninstall can account for them. Legacy adapters are one file; Hermes uses
+  // an owned plugin directory containing plugin.yaml + Python package files.
   const _npM = _hostBehaviors(runtime).nativePlugin;
-  if (_npM) {
+  if (_npM && _npM.sourceDir) {
+    const pluginInstallDir = path.join(configDir, _npM.dir);
+    const trackPluginDir = (dir, rel = '') => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const entryRel = rel ? path.join(rel, entry.name) : entry.name;
+        const entryPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          trackPluginDir(entryPath, entryRel);
+        } else if (entry.isFile()) {
+          const manifestRel = path.posix.join(
+            _npM.dir.split(path.sep).join('/'),
+            entryRel.split(path.sep).join('/'),
+          );
+          manifest.files[manifestRel] = fileHash(entryPath);
+        }
+      }
+    };
+    trackPluginDir(pluginInstallDir);
+  } else if (_npM && _npM.file) {
     const pluginInstallPath = path.join(configDir, _npM.dir, _npM.file);
     if (fs.existsSync(pluginInstallPath)) {
       manifest.files[`${_npM.dir}/${_npM.file}`] = fileHash(pluginInstallPath);
@@ -8562,6 +8591,10 @@ function populatePristineDir({ packageSrc, pristineDir, modified, runtime, pathP
       topLevels.add(slash === -1 ? '' : norm.slice(0, slash));
     }
 
+    const nativePlugin = _hostBehaviors(runtime).nativePlugin;
+    const nativePluginTop = nativePlugin && nativePlugin.dir
+      ? nativePlugin.dir.split(/[\\/]/)[0]
+      : null;
     for (const top of topLevels) {
       if (top === '') {
         // Root-level files — copy directly from package source. The transform
@@ -8577,6 +8610,21 @@ function populatePristineDir({ packageSrc, pristineDir, modified, runtime, pathP
           const stagedFile = stagedRef.fullPath;
           fs.mkdirSync(path.dirname(stagedFile), { recursive: true });
           fs.copyFileSync(srcRef.fullPath, stagedFile);
+        }
+        continue;
+      }
+      if (nativePlugin && nativePlugin.sourceDir && top === nativePluginTop) {
+        const srcPluginDir = path.join(packageSrc, nativePlugin.sourceDir);
+        const stagedPluginDir = path.join(stageRoot, nativePlugin.dir);
+        if (fs.existsSync(srcPluginDir)) {
+          fs.mkdirSync(path.dirname(stagedPluginDir), { recursive: true });
+          fs.cpSync(srcPluginDir, stagedPluginDir, {
+            recursive: true,
+            filter: (entry) => {
+              const basename = path.basename(entry);
+              return basename !== '__pycache__' && !basename.endsWith('.pyc');
+            },
+          });
         }
         continue;
       }

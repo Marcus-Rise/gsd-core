@@ -17,6 +17,7 @@
     "assets",
     "agents",
     ".claude-plugin",
+    ".hermes",
     ".opencode",
     "GEMINI.md",
     "hooks",

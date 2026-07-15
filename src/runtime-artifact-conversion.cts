@@ -499,6 +499,108 @@ function convertClaudeCommandToClaudeSkill(content, skillName, runtime = null, c
   return `${fm}\n${normalizedBody}`;
 }
 
+const HERMES_ALLOWED_TOOL_MAP = Object.freeze({
+  Read: 'read_file',
+  Write: 'write_file',
+  Edit: 'patch',
+  MultiEdit: 'patch',
+  Bash: 'terminal',
+  Grep: 'search_files',
+  Glob: 'search_files',
+  Agent: 'delegate_task',
+  Task: 'delegate_task',
+  AskUserQuestion: 'clarify',
+  TodoWrite: 'todo',
+});
+
+function mapHermesAllowedTools(frontmatter) {
+  const lines = frontmatter.split(/\r?\n/);
+  const mapped = [];
+  const seen = new Set();
+  let inAllowedTools = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed === 'allowed-tools:') {
+      inAllowedTools = true;
+      seen.clear();
+      mapped.push(line);
+      continue;
+    }
+    if (inAllowedTools) {
+      const item = line.match(/^(\s*)-\s+(.+?)\s*$/);
+      if (item) {
+        const tool = HERMES_ALLOWED_TOOL_MAP[item[2]] || item[2];
+        if (!seen.has(tool)) {
+          mapped.push(`${item[1]}- ${tool}`);
+          seen.add(tool);
+        }
+        continue;
+      }
+      if (trimmed !== '') inAllowedTools = false;
+    }
+    mapped.push(line);
+  }
+  return mapped.join('\n');
+}
+
+function getHermesSkillAdapterHeader(skillName) {
+  return `<hermes_skill_adapter>
+## Hermes-native tool projection
+
+This installed skill targets Hermes Agent. GSD workflow documents remain
+host-neutral and may show Claude-style \`Agent(...)\`, \`Task(...)\`, and
+\`AskUserQuestion(...)\` examples. Never call those names on Hermes.
+
+### Agent/Task → delegate_task
+
+Before dispatching \`Agent(subagent_type="X", prompt="Y", model="M")\` or the
+equivalent \`Task(...)\` call:
+
+1. Resolve the named role prompt \`X\` in this order:
+   - \`$PWD/.hermes/agents/X.md\` (project-local install)
+   - \`\${HERMES_HOME:-$HOME/.hermes}/agents/X.md\` (active Hermes home/profile)
+2. Read the whole role prompt. If neither file exists, **fail closed** and report
+   the missing named role. Do not silently execute that role inline.
+3. Call \`delegate_task(goal="Y", context="Named GSD role X:\\n" + role_prompt,
+   role="leaf")\`. Preserve the workflow prompt, required-reading paths,
+   acceptance criteria, and expected result markers in \`goal\`/\`context\`.
+4. Hermes does not accept GSD's inline \`model\` argument here. Omit it; the child
+   inherits the active Hermes model. A source value such as \`model="inherit"\`
+   therefore remains inherit-by-host semantics.
+5. \`delegate_task\` completes asynchronously. After dispatch, **stop the current
+   turn** and wait for the completion message before continuing the workflow.
+   Do not duplicate the delegated work while the child is running.
+
+For independent fan-out, use one \`delegate_task(tasks=[...])\` call. Use
+\`role="orchestrator"\` only when the workflow explicitly requires nested
+delegation and the active Hermes configuration permits it.
+
+### AskUserQuestion → clarify
+
+Use \`clarify\`. Put selectable options only in its \`choices\` array. When the
+workflow is non-interactive, follow its documented defaults instead of asking.
+
+Active skill: \`${skillName}\`.
+</hermes_skill_adapter>`;
+}
+
+/**
+ * Convert a host-neutral GSD command into a Hermes skill.
+ *
+ * Keep the source workflow byte-meaningful and add an explicit runtime adapter
+ * rather than regex-rewriting hundreds of Agent()/Task() examples. The adapter
+ * is the contract the model reads before following linked workflow files.
+ */
+function convertClaudeCommandToHermesSkill(content, skillName, _runtime = null, cmdNames = null) {
+  const converted = convertClaudeCommandToClaudeSkill(content, skillName, 'hermes', cmdNames);
+  const { frontmatter, body } = extractFrontmatterAndBody(converted);
+  const adapter = getHermesSkillAdapterHeader(skillName);
+  if (!frontmatter) return `${adapter}\n\n${converted}`;
+  const hermesFrontmatter = mapHermesAllowedTools(frontmatter);
+  return `---\n${hermesFrontmatter}\n---\n\n${adapter}\n\n${body.trimStart()}`;
+}
+
 function normalizeKimiSkillName(skillName) {
   let text = String(skillName || '').trim().toLowerCase();
   if (text.startsWith('/')) text = text.slice(1);
@@ -2847,6 +2949,8 @@ export = {
   convertClaudeToAntigravityContent,
   convertClaudeCommandToAntigravitySkill,
   convertClaudeCommandToClaudeSkill,
+  getHermesSkillAdapterHeader,
+  convertClaudeCommandToHermesSkill,
   convertClaudeCommandToKimiSkill,
   buildKimiAgentArtifacts,
   convertClaudeToCursorMarkdown,

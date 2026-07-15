@@ -1363,7 +1363,7 @@ const capabilities = {
     "role": "runtime",
     "version": "1.7.0-rc.6",
     "title": "Hermes Agent",
-    "description": "Hermes Agent (NousResearch) — skills nest under skills/gsd/ category bucket; nested skill layout; settings-json hook surface; Claude hook event dialect; tier-2 support.",
+    "description": "Hermes Agent (NousResearch) — nested skills with native delegate_task projection; settings-json installs hook assets and an explicit Hermes plugin binds blocking/result-transform hooks; tier-2 support.",
     "tier": "core",
     "requires": [],
     "engines": {
@@ -1387,7 +1387,7 @@ const capabilities = {
             "prefix": "gsd-",
             "nesting": "nested",
             "recursive": false,
-            "converter": "convertClaudeCommandToClaudeSkill"
+            "converter": "convertClaudeCommandToHermesSkill"
           }
         ],
         "local": [
@@ -1397,7 +1397,7 @@ const capabilities = {
             "prefix": "gsd-",
             "nesting": "nested",
             "recursive": false,
-            "converter": "convertClaudeCommandToClaudeSkill"
+            "converter": "convertClaudeCommandToHermesSkill"
           }
         ]
       },
@@ -1426,6 +1426,12 @@ const capabilities = {
         "reapplyCommand": "gsd-update --reapply (mention the skill name)",
         "legacyCommandsGsdInstallMigration": true,
         "legacyCommandsGsdUninstall": true,
+        "nativePlugin": {
+          "sourceDir": ".hermes/plugins/gsd-core",
+          "dir": "plugins/gsd-core",
+          "activation": "explicit",
+          "enableCommand": "hermes plugins enable gsd-core"
+        },
         "hyphenNameAgentBody": true
       },
       "hostIntegration": {
@@ -4700,7 +4706,7 @@ const runtimes = {
     "role": "runtime",
     "version": "1.7.0-rc.6",
     "title": "Hermes Agent",
-    "description": "Hermes Agent (NousResearch) — skills nest under skills/gsd/ category bucket; nested skill layout; settings-json hook surface; Claude hook event dialect; tier-2 support.",
+    "description": "Hermes Agent (NousResearch) — nested skills with native delegate_task projection; settings-json installs hook assets and an explicit Hermes plugin binds blocking/result-transform hooks; tier-2 support.",
     "tier": "core",
     "requires": [],
     "engines": {
@@ -4724,7 +4730,7 @@ const runtimes = {
             "prefix": "gsd-",
             "nesting": "nested",
             "recursive": false,
-            "converter": "convertClaudeCommandToClaudeSkill"
+            "converter": "convertClaudeCommandToHermesSkill"
           }
         ],
         "local": [
@@ -4734,7 +4740,7 @@ const runtimes = {
             "prefix": "gsd-",
             "nesting": "nested",
             "recursive": false,
-            "converter": "convertClaudeCommandToClaudeSkill"
+            "converter": "convertClaudeCommandToHermesSkill"
           }
         ]
       },
@@ -4763,6 +4769,12 @@ const runtimes = {
         "reapplyCommand": "gsd-update --reapply (mention the skill name)",
         "legacyCommandsGsdInstallMigration": true,
         "legacyCommandsGsdUninstall": true,
+        "nativePlugin": {
+          "sourceDir": ".hermes/plugins/gsd-core",
+          "dir": "plugins/gsd-core",
+          "activation": "explicit",
+          "enableCommand": "hermes plugins enable gsd-core"
+        },
         "hyphenNameAgentBody": true
       },
       "hostIntegration": {
