@@ -241,12 +241,12 @@ Sources consulted:
 | stateIO | filesystem | https://hermes-agent.nousresearch.com/docs/user-guide/configuration | "The agent has the same filesystem access as your user account." |
 | transport | mcp | https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp | "MCP support ships with the standard install — no extra step needed." |
 | runtime | python | Context7 /nousresearch/hermes-agent | "The plugin and agent runtime is Python (confirmed by register(ctx) in __init__.py, importlib.import_module, run_agent.py, tools/registry.py)" |
-| dispatch.namedDispatch | false | https://hermes-agent.nousresearch.com/docs/user-guide/features/delegation | "The documentation contains no mention of named agents. Subagents are identified only by role ('leaf' or 'orchestrator')" |
-| dispatch.nested | true | /nousresearch/hermes-agent (Context7) — configuration.md | "max_spawn_depth: 1 — Delegation tree depth cap (1-3, clamped). 1 = flat (default): parent spawns leaves that cannot dele" |
-| dispatch.maxDepth | 1 | /nousresearch/hermes-agent (Context7) — configuration.md | "max_spawn_depth: 1 # Delegation tree depth cap (1-3, clamped). 1 = flat (default): parent spawns leaves that cannot dele" |
-| dispatch.background | true | https://github.com/NousResearch/hermes-agent/releases/tag/v2026.6.19 | "delegate_task(background=true) dispatches a subagent that runs in the background and returns a handle immediately" |
-| dispatch.subagentToolkit | read-only | https://hermes-agent.nousresearch.com/docs/guides/delegation-patterns | "Nested delegation is opt-in; by default, leaf subagents cannot call delegate_task, clarify, memory, send_message, or exe" |
-| dispatch.backgroundDispatch | false | https://github.com/nousresearch/hermes-agent/blob/main/website/docs/user-guide/features/delegation.md (via Context7 query of /nousresearch/hermes-agent) | "Nested delegation is an opt-in feature, requiring role=\"orchestrator\" for children and an increased max_spawn_depth from its default of 1. It can also be globally disabled with orchestrator_enabled |
+| dispatch.namedDispatch | true | `.hermes/plugins/gsd-core/__init__.py` | The explicit GSD plugin registers `gsd_delegate_task`, validates an installed `gsd-*` role name, and prepends its role prompt to the child assignment. This is a plugin-provided surface, not a claim that generic Hermes `delegate_task` supports named agents. |
+| dispatch.nested | true | `.hermes/plugins/gsd-core/__init__.py` | Every child is a full `hermes chat` session with the same adapter contract and enabled plugin, so a named GSD role can call `gsd_delegate_task` recursively. |
+| dispatch.maxDepth | -1 | `.hermes/plugins/gsd-core/__init__.py` | The adapter introduces no fixed recursion-depth cap. Each child session still obeys the active Hermes runtime/configuration safety policy. |
+| dispatch.background | false | `.hermes/plugins/gsd-core/__init__.py` | `gsd_delegate_task` is blocking: it waits for every child result before returning to the workflow. |
+| dispatch.subagentToolkit | full | `.hermes/plugins/gsd-core/__init__.py` | Dispatch launches a full Hermes child session rather than the read-only generic leaf-tool subset. |
+| dispatch.backgroundDispatch | false | `.hermes/plugins/gsd-core/__init__.py` | The plugin deliberately provides blocking dispatch; it does not expose a detached/background child handle. |
 
 Sources consulted:
 - https://hermes-agent.nousresearch.com/docs/user-guide/features/delegation
@@ -260,9 +260,11 @@ Sources consulted:
 
 **EoS migration status (#2091):** Migrated onto the imperative adapter. All `runtime === 'hermes'` branches in `bin/install.js` folded into descriptor-driven `runtime.hostBehaviors`. New `extensionEvents: "hermes"` dialect registered (13 real plugin hook events, replacing the borrowed `hookEvents: "claude"` 6-event surface). Cite: https://github.com/nousresearch/hermes-agent/blob/main/website/docs/user-guide/features/hooks.md
 
+**GSD plugin dispatch upgrade:** The generic Hermes delegation API remains role-based (`leaf` / `orchestrator`). The GSD capability descriptor advertises the stronger surface supplied by the explicitly enabled `gsd-core` plugin: installed named-role lookup, blocking full-session recursion, model forwarding, and bounded-concurrency processing with no total-task truncation.
+
 Documentation gaps:
 - runtime — Hermes plugins and agent core run in Python, but this was confirmed by code inspection rather than explicit docs statement.
-- dispatch.namedDispatch — docs explicitly confirm no named-agent dispatch in delegate_task; Kanban has named profiles but that is a separate board system not a dispatch mechanism.
+- dispatch.namedDispatch — generic `delegate_task` has no named-agent dispatch; the `true` capability value is provided specifically by the explicitly enabled GSD plugin and its installed `gsd-*` role inventory.
 
 ---
 

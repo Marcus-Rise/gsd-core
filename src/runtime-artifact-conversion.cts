@@ -507,8 +507,8 @@ const HERMES_ALLOWED_TOOL_MAP = Object.freeze({
   Bash: 'terminal',
   Grep: 'search_files',
   Glob: 'search_files',
-  Agent: 'delegate_task',
-  Task: 'delegate_task',
+  Agent: 'gsd_delegate_task',
+  Task: 'gsd_delegate_task',
   AskUserQuestion: 'clarify',
   TodoWrite: 'todo',
 });
@@ -552,29 +552,28 @@ This installed skill targets Hermes Agent. GSD workflow documents remain
 host-neutral and may show Claude-style \`Agent(...)\`, \`Task(...)\`, and
 \`AskUserQuestion(...)\` examples. Never call those names on Hermes.
 
-### Agent/Task → delegate_task
+### Agent/Task → gsd_delegate_task
 
-Before dispatching \`Agent(subagent_type="X", prompt="Y", model="M")\` or the
-equivalent \`Task(...)\` call:
+Map \`Agent(subagent_type="X", prompt="Y", model="M", isolation="I")\` or the
+equivalent \`Task(...)\` call to \`gsd_delegate_task(role="X", goal="Y",
+model="M", isolation="I")\`.
 
-1. Resolve the named role prompt \`X\` in this order:
-   - \`$PWD/.hermes/agents/X.md\` (project-local install)
-   - \`\${HERMES_HOME:-$HOME/.hermes}/agents/X.md\` (active Hermes home/profile)
-2. Read the whole role prompt. If neither file exists, **fail closed** and report
-   the missing named role. Do not silently execute that role inline.
-3. Call \`delegate_task(goal="Y", context="Named GSD role X:\\n" + role_prompt,
-   role="leaf")\`. Preserve the workflow prompt, required-reading paths,
-   acceptance criteria, and expected result markers in \`goal\`/\`context\`.
-4. Hermes does not accept GSD's inline \`model\` argument here. Omit it; the child
-   inherits the active Hermes model. A source value such as \`model="inherit"\`
-   therefore remains inherit-by-host semantics.
-5. \`delegate_task\` completes asynchronously. After dispatch, **stop the current
-   turn** and wait for the completion message before continuing the workflow.
-   Do not duplicate the delegated work while the child is running.
-
-For independent fan-out, use one \`delegate_task(tasks=[...])\` call. Use
-\`role="orchestrator"\` only when the workflow explicitly requires nested
-delegation and the active Hermes configuration permits it.
+- The native GSD plugin resolves \`X\` from \`$PWD/.hermes/agents/X.md\` first,
+  then \`\${HERMES_HOME:-$HOME/.hermes}/agents/X.md\`. **Fail closed** when the
+  role is missing.
+- Pass every explicit resolved \`model\` value to \`gsd_delegate_task\`. When the
+  source model is \`inherit\`, omit \`model\` so the child uses the active Hermes
+  model. This preserves configured GSD model tiers without treating Codex as a
+  runtime.
+- The tool injects this adapter contract before the role prompt. Nested GSD roles
+  may therefore call \`gsd_delegate_task\` again; no blanket leaf demotion applies.
+- The tool is blocking: wait for its result, then continue the workflow. Do not
+  duplicate delegated work while the call is active.
+- For independent fan-out, pass every task in one \`tasks=[...]\` list. **Never
+  truncate the total agent list.** The tool applies bounded concurrency internally
+  and continues until every requested agent has completed.
+- Preserve workflow prompts, required-reading paths, acceptance criteria, expected
+  result markers, and explicit worktree isolation in the mapped task.
 
 ### AskUserQuestion → clarify
 

@@ -1363,7 +1363,7 @@ const capabilities = {
     "role": "runtime",
     "version": "1.7.0-rc.6",
     "title": "Hermes Agent",
-    "description": "Hermes Agent (NousResearch) — nested skills with native delegate_task projection; settings-json installs hook assets and an explicit Hermes plugin binds blocking/result-transform hooks; tier-2 support.",
+    "description": "Hermes Agent (NousResearch) — nested skills with plugin-provided gsd_delegate_task projection; explicit activation enables recursive named dispatch plus blocking/result-transform hooks; tier-2 support.",
     "tier": "core",
     "requires": [],
     "engines": {
@@ -1438,11 +1438,11 @@ const capabilities = {
         "embeddingMode": "imperative",
         "commandSurface": "slash-programmatic",
         "dispatch": {
-          "namedDispatch": false,
+          "namedDispatch": true,
           "nested": true,
-          "maxDepth": 1,
-          "background": true,
-          "subagentToolkit": "read-only",
+          "maxDepth": -1,
+          "background": false,
+          "subagentToolkit": "full",
           "backgroundDispatch": false
         },
         "modelMode": "active",
@@ -4706,7 +4706,7 @@ const runtimes = {
     "role": "runtime",
     "version": "1.7.0-rc.6",
     "title": "Hermes Agent",
-    "description": "Hermes Agent (NousResearch) — nested skills with native delegate_task projection; settings-json installs hook assets and an explicit Hermes plugin binds blocking/result-transform hooks; tier-2 support.",
+    "description": "Hermes Agent (NousResearch) — nested skills with plugin-provided gsd_delegate_task projection; explicit activation enables recursive named dispatch plus blocking/result-transform hooks; tier-2 support.",
     "tier": "core",
     "requires": [],
     "engines": {
@@ -4781,11 +4781,11 @@ const runtimes = {
         "embeddingMode": "imperative",
         "commandSurface": "slash-programmatic",
         "dispatch": {
-          "namedDispatch": false,
+          "namedDispatch": true,
           "nested": true,
-          "maxDepth": 1,
-          "background": true,
-          "subagentToolkit": "read-only",
+          "maxDepth": -1,
+          "background": false,
+          "subagentToolkit": "full",
           "backgroundDispatch": false
         },
         "modelMode": "active",

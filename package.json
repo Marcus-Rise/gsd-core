@@ -18,6 +18,8 @@
     "agents",
     ".claude-plugin",
     ".hermes",
+    "!**/__pycache__/**",
+    "!**/*.py[cod]",
     ".opencode",
     "GEMINI.md",
     "hooks",

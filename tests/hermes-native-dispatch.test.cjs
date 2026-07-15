@@ -22,9 +22,41 @@ const { loadSkillsManifest, resolveProfile } = require('../gsd-core/bin/lib/inst
 const { cleanup } = require('./helpers.cjs');
 const { runMinimalInstall } = require('./helpers/install-shared.cjs');
 
+const ROOT = path.join(__dirname, '..');
 const hermesCapability = JSON.parse(
-  fs.readFileSync(path.join(__dirname, '..', 'capabilities', 'hermes', 'capability.json'), 'utf8'),
+  fs.readFileSync(path.join(ROOT, 'capabilities', 'hermes', 'capability.json'), 'utf8'),
 );
+
+function markdownFiles(root) {
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
+    const absolute = path.join(root, entry.name);
+    if (entry.isDirectory()) return markdownFiles(absolute);
+    return entry.isFile() && entry.name.endsWith('.md') ? [absolute] : [];
+  });
+}
+
+function canonicalRoleNames() {
+  return fs.readdirSync(path.join(ROOT, 'agents'))
+    .filter((name) => /^gsd-[a-z0-9-]+\.md$/.test(name))
+    .sort();
+}
+
+function referencedRoleNames() {
+  const roots = [
+    path.join(ROOT, 'commands', 'gsd'),
+    path.join(ROOT, 'gsd-core', 'workflows'),
+    path.join(ROOT, 'gsd-core', 'templates'),
+    path.join(ROOT, 'agents'),
+  ];
+  const roles = new Set();
+  const pattern = /subagent_type\s*=\s*["'](gsd-[a-z0-9-]+)["']/g;
+  for (const file of roots.flatMap(markdownFiles)) {
+    const content = fs.readFileSync(file, 'utf8');
+    for (const match of content.matchAll(pattern)) roles.add(`${match[1]}.md`);
+  }
+  return [...roles].sort();
+}
 
 function sourceSkill() {
   return [
@@ -55,7 +87,19 @@ describe('Hermes native dispatch adapter', () => {
     }
   });
 
-  test('converter projects Agent/Task onto delegate_task with fail-closed named-role loading', () => {
+  test('capability advertises the dispatch surface supplied by the native plugin', () => {
+    const dispatch = hermesCapability.runtime.hostIntegration.dispatch;
+    assert.equal(dispatch.namedDispatch, true);
+    assert.equal(dispatch.nested, true);
+    assert.equal(dispatch.maxDepth, -1);
+    assert.equal(dispatch.subagentToolkit, 'full');
+    assert.equal(dispatch.background, false);
+    assert.equal(dispatch.backgroundDispatch, false);
+    assert.equal(hermesCapability.runtime.hostIntegration.modelMode, 'active');
+    assert.match(hermesCapability.description, /gsd_delegate_task/);
+  });
+
+  test('converter projects Agent/Task onto gsd_delegate_task with tiered recursive dispatch', () => {
     assert.equal(typeof conversion.convertClaudeCommandToHermesSkill, 'function');
 
     const rendered = conversion.convertClaudeCommandToHermesSkill(
@@ -66,15 +110,20 @@ describe('Hermes native dispatch adapter', () => {
     );
 
     assert.match(rendered, /<hermes_skill_adapter>/);
-    assert.match(rendered, /delegate_task/);
+    assert.match(rendered, /gsd_delegate_task/);
     assert.match(rendered, /subagent_type/);
     assert.match(rendered, /HERMES_HOME/);
     assert.match(rendered, /\.hermes\/agents/);
     assert.match(rendered, /fail closed/i);
-    assert.match(rendered, /stop (?:the )?current\s+turn/i);
-    assert.match(rendered, /wait for (?:the )?completion/i);
-    assert.match(rendered, /allowed-tools:\s+[\s\S]*- read_file[\s\S]*- terminal[\s\S]*- delegate_task[\s\S]*- clarify/);
-    assert.match(rendered, /model.*inherit/i);
+    assert.match(rendered, /blocking/i);
+    assert.match(rendered, /allowed-tools:\s+[\s\S]*- read_file[\s\S]*- terminal[\s\S]*- gsd_delegate_task[\s\S]*- clarify/);
+    assert.match(rendered, /pass[\s\S]{0,100}model[\s\S]{0,100}gsd_delegate_task/i);
+    assert.match(rendered, /inherit[\s\S]{0,100}omit[\s\S]{0,100}model/i);
+    assert.match(rendered, /never\s+truncate/i);
+    assert.match(rendered, /total agent/i);
+    assert.match(rendered, /bounded concurr/i);
+    assert.match(rendered, /nested/i);
+    assert.match(rendered, /adapter contract[\s\S]{0,100}role prompt/i);
 
     // The source body stays intact. Projection is an explicit runtime contract,
     // not a fragile regex rewrite of 200+ workflow call sites.
@@ -111,16 +160,29 @@ describe('Hermes installed-skill dispatch contract', () => {
       'utf8',
     );
     assert.match(installed, /<hermes_skill_adapter>/);
-    assert.match(installed, /delegate_task/);
+    assert.match(installed, /gsd_delegate_task/);
   });
 
-  test('user-facing global and local installs provide named-role context assets', (t) => {
+  test('user-facing global and local installs provide the complete named-role inventory', (t) => {
+    const canonical = canonicalRoleNames();
+    const referenced = referencedRoleNames();
+    assert.ok(canonical.length > 1, 'expected a non-trivial canonical role inventory');
+    assert.deepEqual(
+      referenced.filter((name) => !canonical.includes(name)),
+      [],
+      'every literal workflow role must have a canonical source prompt',
+    );
+
     for (const scope of ['global', 'local']) {
       const { configDir, root } = runMinimalInstall({ runtime: 'hermes', scope });
       t.after(() => cleanup(root));
-      const planner = path.join(configDir, 'agents', 'gsd-planner.md');
-      assert.ok(fs.existsSync(planner), `${scope} install must provide ${planner}`);
-      assert.match(fs.readFileSync(planner, 'utf8'), /planner/i);
+      const installed = fs.readdirSync(path.join(configDir, 'agents'))
+        .filter((name) => /^gsd-[a-z0-9-]+\.md$/.test(name))
+        .sort();
+      assert.deepEqual(installed, canonical, `${scope} install must provide every canonical GSD role`);
+      for (const role of referenced) {
+        assert.ok(installed.includes(role), `${scope} install must provide referenced role ${role}`);
+      }
     }
   });
 });

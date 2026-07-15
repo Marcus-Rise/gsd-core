@@ -91,29 +91,244 @@ describe('Hermes native hook plugin descriptor', () => {
       encoding: 'utf8',
     });
     assert.equal(compile.status, 0, compile.stderr || compile.stdout);
-    assert.match(fs.readFileSync(manifest, 'utf8'), /^name:\s*gsd-core\s*$/m);
+    const manifestText = fs.readFileSync(manifest, 'utf8');
+    assert.match(manifestText, /^name:\s*gsd-core\s*$/m);
+    assert.match(manifestText, /^provides_tools:\s*$[\s\S]*^\s*-\s*gsd_delegate_task\s*$/m);
   });
 
-  test('register binds both Hermes runtime hooks', () => {
+  test('register binds Hermes hooks and the GSD delegation tool', () => {
     const script = [
       'import importlib.util, json, pathlib',
       `p = pathlib.Path(${JSON.stringify(path.join(PLUGIN_SOURCE, '__init__.py'))})`,
       'spec = importlib.util.spec_from_file_location("gsd_core_plugin", p)',
       'm = importlib.util.module_from_spec(spec)',
       'spec.loader.exec_module(m)',
-      'C = type("C", (), {"hooks": None, "register_hook": lambda self, name, fn: self.hooks.append(name)})',
+      'class C:',
+      '  def __init__(self): self.hooks = []; self.tools = {}',
+      '  def register_hook(self, name, fn): self.hooks.append(name)',
+      '  def register_tool(self, **kwargs): self.tools[kwargs["name"]] = kwargs',
       'ctx = C()',
-      'ctx.hooks = []',
       'm.register(ctx)',
-      'print(json.dumps(ctx.hooks))',
-    ].join('; ');
+      'tool = ctx.tools["gsd_delegate_task"]',
+      'print(json.dumps({"hooks": ctx.hooks, "tools": sorted(ctx.tools), "schema": tool["schema"]}))',
+    ].join('\n');
     const run = spawnSync(pythonBinary(), ['-c', script], {
       encoding: 'utf8',
       env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
     });
     assert.equal(run.status, 0, run.stderr || run.stdout);
-    assert.deepEqual(JSON.parse(run.stdout), ['pre_tool_call', 'transform_tool_result']);
+    const result = JSON.parse(run.stdout);
+    assert.deepEqual(result.hooks, ['pre_tool_call', 'transform_tool_result']);
+    assert.deepEqual(result.tools, ['gsd_delegate_task']);
+    assert.doesNotMatch(JSON.stringify(result.schema), /maxItems/);
   });
+});
+
+test('gsd_delegate_task preserves tiers, injects role context, and never truncates total tasks', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-hermes-delegate-'));
+  t.after(() => cleanup(root));
+  const hermesHome = path.join(root, '.hermes');
+  const agentsDir = path.join(hermesHome, 'agents');
+  fs.mkdirSync(agentsDir, { recursive: true });
+  fs.writeFileSync(path.join(agentsDir, 'gsd-planner.md'), '---\nname: gsd-planner\n---\nPLANNER_ROLE_CANARY\n');
+
+  const script = [
+    'import importlib.util, json, pathlib, threading, time',
+    `p = pathlib.Path(${JSON.stringify(path.join(PLUGIN_SOURCE, '__init__.py'))})`,
+    'spec = importlib.util.spec_from_file_location("gsd_core_plugin", p)',
+    'm = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(m)',
+    'active = 0',
+    'peak = 0',
+    'lock = threading.Lock()',
+    'seen = []',
+    'def fake_execute(task):',
+    '  global active, peak',
+    '  with lock:',
+    '    active += 1',
+    '    peak = max(peak, active)',
+    '  time.sleep(0.02)',
+    '  seen.append(task)',
+    '  with lock: active -= 1',
+    '  return {"role": task["role"], "model": task.get("model"), "output": task["goal"]}',
+    'm._execute_gsd_child = fake_execute',
+    'm._max_concurrent_children = lambda: 2',
+    'tasks = [{"role": "gsd-planner", "goal": f"goal-{i}", "model": "inherit" if i == 0 else f"provider/model-{i}"} for i in range(5)]',
+    'result = json.loads(m._handle_gsd_delegate({"tasks": tasks}))',
+    'print(json.dumps({"result": result, "seen": seen, "peak": peak}))',
+  ].join('\n');
+  const run = spawnSync(pythonBinary(), ['-c', script], {
+    encoding: 'utf8',
+    cwd: root,
+    env: { ...process.env, HOME: root, HERMES_HOME: hermesHome, PYTHONDONTWRITEBYTECODE: '1' },
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.result.results.length, 5);
+  assert.equal(report.seen.length, 5);
+  assert.equal(report.peak, 2);
+  const seenByGoal = Object.fromEntries(report.seen.map((task) => [task.goal, task]));
+  assert.equal(seenByGoal['goal-0'].model, undefined);
+  assert.equal(seenByGoal['goal-1'].model, 'provider/model-1');
+  for (const task of report.seen) {
+    assert.match(task.prompt, /PLANNER_ROLE_CANARY/);
+    assert.match(task.prompt, /<hermes_skill_adapter>/);
+    assert.match(task.prompt, /gsd_delegate_task/);
+  }
+});
+
+test('gsd_delegate_task honors an explicitly configured spawn-depth limit across child processes', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-hermes-depth-'));
+  t.after(() => cleanup(root));
+  const hermesHome = path.join(root, '.hermes');
+  const agentsDir = path.join(hermesHome, 'agents');
+  fs.mkdirSync(agentsDir, { recursive: true });
+  fs.writeFileSync(path.join(agentsDir, 'gsd-planner.md'), 'PLANNER_ROLE_CANARY\n');
+  const script = [
+    'import importlib.util, json, os, pathlib',
+    `p = pathlib.Path(${JSON.stringify(path.join(PLUGIN_SOURCE, '__init__.py'))})`,
+    'spec = importlib.util.spec_from_file_location("gsd_core_plugin", p)',
+    'm = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(m)',
+    'm._delegation_config = lambda: {"max_spawn_depth": "invalid"}',
+    'invalid_limit = m._configured_max_spawn_depth()',
+    'm._configured_max_spawn_depth = lambda: 2',
+    'm._execute_gsd_child = lambda task: {"status": "completed", "role": task["role"]}',
+    'os.environ["GSD_DELEGATION_DEPTH"] = "2"',
+    'blocked = None',
+    'try: m._handle_gsd_delegate({"role": "gsd-planner", "goal": "blocked"})',
+    'except Exception as exc: blocked = {"type": type(exc).__name__, "message": str(exc)}',
+    'os.environ["GSD_DELEGATION_DEPTH"] = "1"',
+    'allowed = json.loads(m._handle_gsd_delegate({"role": "gsd-planner", "goal": "allowed"}))',
+    'print(json.dumps({"invalid_limit": invalid_limit, "blocked": blocked, "allowed": allowed}))',
+  ].join('\n');
+  const run = spawnSync(pythonBinary(), ['-c', script], {
+    encoding: 'utf8',
+    cwd: root,
+    env: { ...process.env, HOME: root, HERMES_HOME: hermesHome, PYTHONDONTWRITEBYTECODE: '1' },
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.invalid_limit, 1, 'invalid explicit depth must use the native fail-closed default');
+  assert.deepEqual(report.blocked, {
+    type: 'RuntimeError',
+    message: 'GSD delegation depth 2 reached configured Hermes max_spawn_depth=2.',
+  });
+  assert.equal(report.allowed.results[0].status, 'completed');
+});
+
+test('gsd_delegate_task fails closed before execution for missing or unsafe role names', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-hermes-role-guard-'));
+  t.after(() => cleanup(root));
+  const script = [
+    'import importlib.util, json, pathlib',
+    `p = pathlib.Path(${JSON.stringify(path.join(PLUGIN_SOURCE, '__init__.py'))})`,
+    'spec = importlib.util.spec_from_file_location("gsd_core_plugin", p)',
+    'm = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(m)',
+    'errors = []',
+    'for role in ["gsd-does-not-exist", "../unsafe"]:',
+    '  try: m._handle_gsd_delegate({"role": role, "goal": "must not run"})',
+    '  except Exception as exc: errors.append({"role": role, "type": type(exc).__name__, "message": str(exc)})',
+    'print(json.dumps(errors))',
+  ].join('\n');
+  const run = spawnSync(pythonBinary(), ['-c', script], {
+    encoding: 'utf8',
+    cwd: root,
+    env: { ...process.env, HOME: root, HERMES_HOME: path.join(root, '.hermes'), PYTHONDONTWRITEBYTECODE: '1' },
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  assert.deepEqual(JSON.parse(run.stdout), [
+    {
+      role: 'gsd-does-not-exist',
+      type: 'FileNotFoundError',
+      message: 'Installed GSD role prompt not found: gsd-does-not-exist.md',
+    },
+    {
+      role: '../unsafe',
+      type: 'ValueError',
+      message: "Invalid GSD role name: '../unsafe'",
+    },
+  ]);
+});
+
+test('gsd_delegate_task finds the standard ~/.local/bin Hermes launcher outside PATH', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-hermes-launcher-'));
+  t.after(() => cleanup(root));
+  const launcher = path.join(root, '.local', 'bin', 'hermes');
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
+  fs.writeFileSync(launcher, '#!/bin/sh\nexit 0\n');
+
+  const script = [
+    'import importlib.util, pathlib',
+    `p = pathlib.Path(${JSON.stringify(path.join(PLUGIN_SOURCE, '__init__.py'))})`,
+    'spec = importlib.util.spec_from_file_location("gsd_core_plugin", p)',
+    'm = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(m)',
+    'print(m._hermes_executable())',
+  ].join('\n');
+  const run = spawnSync(pythonBinary(), ['-c', script], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: root, PATH: '/usr/bin:/bin', PYTHONDONTWRITEBYTECODE: '1' },
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  assert.equal(run.stdout.trim(), launcher);
+});
+
+test('gsd_delegate_task executes the public Hermes CLI with model and isolation', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-hermes-cli-'));
+  t.after(() => cleanup(root));
+  const launcher = path.join(root, '.local', 'bin', 'hermes');
+  const argsFile = path.join(root, 'args.jsonl');
+  const depthFile = path.join(root, 'depth.txt');
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
+  fs.writeFileSync(
+    launcher,
+    '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$GSD_ARGS_FILE"\nprintf \'%s\\n\' "$GSD_DELEGATION_DEPTH" > "$GSD_DEPTH_FILE"\nprintf \'CHILD_OK\\n\'\n',
+  );
+  fs.chmodSync(launcher, 0o755);
+
+  const script = [
+    'import importlib.util, json, pathlib',
+    `p = pathlib.Path(${JSON.stringify(path.join(PLUGIN_SOURCE, '__init__.py'))})`,
+    'spec = importlib.util.spec_from_file_location("gsd_core_plugin", p)',
+    'm = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(m)',
+    'task = {"role": "gsd-planner", "goal": "goal", "prompt": "PROMPT_CANARY", "model": "provider/model-tier", "isolation": "worktree"}',
+    'print(json.dumps(m._execute_gsd_child(task)))',
+  ].join('\n');
+  const run = spawnSync(pythonBinary(), ['-c', script], {
+    encoding: 'utf8',
+    cwd: root,
+    env: {
+      ...process.env,
+      HOME: root,
+      PATH: '/usr/bin:/bin',
+      GSD_ARGS_FILE: argsFile,
+      GSD_DEPTH_FILE: depthFile,
+      GSD_DELEGATION_DEPTH: '1',
+      PYTHONDONTWRITEBYTECODE: '1',
+    },
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  assert.deepEqual(JSON.parse(run.stdout), {
+    role: 'gsd-planner',
+    model: 'provider/model-tier',
+    status: 'completed',
+    output: 'CHILD_OK',
+  });
+  assert.deepEqual(fs.readFileSync(argsFile, 'utf8').trim().split(/\r?\n/), [
+    'chat',
+    '--quiet',
+    '--source',
+    'tool',
+    '--model',
+    'provider/model-tier',
+    '--worktree',
+    '--query',
+    'PROMPT_CANARY',
+  ]);
+  assert.equal(fs.readFileSync(depthFile, 'utf8').trim(), '2');
 });
 
 describe('Hermes native hook plugin install lifecycle', () => {
@@ -211,7 +426,7 @@ test('user-reachable Hermes installer stays inside disposable HOME and reports p
     'utf8',
   );
   assert.match(installedSkill, /<hermes_skill_adapter>/);
-  assert.match(installedSkill, /delegate_task/);
+  assert.match(installedSkill, /gsd_delegate_task/);
 
   assert.ok(
     fs.existsSync(path.join(root, '.gsd')),

@@ -3,8 +3,9 @@
 /**
  * hermes dispatch UPGRADE — ADR-1239 / #2091.
  *
- * Hermes' documented delegation model supports `max_spawn_depth: 2` orchestrator
- * nesting. The descriptor carries dispatch axes that reflect this. This test
+ * Hermes' delegation model supports configurable orchestrator nesting. The
+ * descriptor uses `-1` as the programmatic-CLI unbounded sentinel while the
+ * plugin honors an explicitly configured `delegation.max_spawn_depth`. This test
  * asserts the negotiation path correctly handles Hermes' dispatch posture,
  * including the `shouldFlattenDispatch` behavior and the fail-closed
  * degradation when axes are corrupted.
@@ -31,7 +32,7 @@ const HERMES_DISPATCH = HERMES_AXES.dispatch;
 
 test('hermes dispatch axes are populated and internally consistent', () => {
   assert.equal(HERMES_DISPATCH.nested, true, 'hermes supports nested dispatch');
-  assert.ok(HERMES_DISPATCH.maxDepth >= 1, 'maxDepth must be >= 1');
+  assert.equal(HERMES_DISPATCH.maxDepth, -1, 'maxDepth uses the canonical unbounded sentinel');
   assert.ok(typeof HERMES_DISPATCH.background === 'boolean');
 });
 
